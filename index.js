@@ -1,22 +1,36 @@
 (function () {
-  const { findByName, findByProps } = vendetta.metro;
-  const { after, instead } = vendetta.patcher;
-  const { findInReactTree } = vendetta.utils;
+  const { findByName, findByProps, findAll } = vendetta.metro;
+  const { before, after, instead } = vendetta.patcher;
 
   const patches = [];
+
+  function patchComponent(mod, handler, type = "instead") {
+    if (!mod) return;
+    const patchFn = type === "before" ? before : type === "after" ? after : instead;
+
+    if (typeof mod.default === "function") {
+      patches.push(patchFn("default", mod, handler));
+    } else if (mod.default && typeof mod.default.type === "function") {
+      // React.memo wrapper
+      patches.push(patchFn("type", mod.default, handler));
+    } else if (mod.default && typeof mod.default.render === "function") {
+      // React.forwardRef wrapper
+      patches.push(patchFn("render", mod.default, handler));
+    }
+  }
 
   function isGiftElement(node) {
     if (!node || !node.props) return false;
     const label = String(node.props.accessibilityLabel || node.props.label || "").toLowerCase();
     const testID = String(node.props.testID || "").toLowerCase();
-    const source = String(node.props.source || "");
-    return label.includes("gift") || testID.includes("gift") || source.includes("ic_gift");
+    const name = String(node.type?.displayName || node.type?.name || "").toLowerCase();
+    return label.includes("gift") || testID.includes("gift") || name.includes("gift");
   }
 
   function stripGiftButtons(tree) {
     if (!tree) return tree;
     if (Array.isArray(tree)) {
-      return tree.filter((child) => !isGiftElement(child)).map(stripGiftButtons);
+      return tree.filter((c) => !isGiftElement(c)).map(stripGiftButtons);
     }
     if (typeof tree === "object" && tree.props) {
       if (isGiftElement(tree)) return null;
@@ -30,34 +44,69 @@
   return {
     default: {
       onLoad() {
-        const ChatInput = findByName("ChatInput", false) || findByName("ChatInputNew", false);
-        if (ChatInput && ChatInput.default) {
-          patches.push(
-            after("default", ChatInput, (_, res) => {
+        // 1. Directly kill dedicated Gift button components
+        const giftModules = [
+          "GiftButton",
+          "ChatInputGiftButton",
+          "GiftActionButton",
+          "NitroGiftButton",
+          "ChatInputGift",
+        ];
+        for (const name of giftModules) {
+          patchComponent(findByName(name, false), () => null, "instead");
+        }
+
+        // 2. Force gift props off on ChatInput / native chat bar wrappers
+        const chatInputNames = [
+          "ChatInput",
+          "ChatInputNew",
+          "ChatInputBar",
+          "ChatInputWrapper",
+          "ChatInputActions",
+          "DCDChatInput",
+        ];
+        for (const name of chatInputNames) {
+          const mod = findByName(name, false);
+          patchComponent(
+            mod,
+            (args) => {
+              if (args[0] && typeof args[0] === "object") {
+                args[0].canSendGift = false;
+                args[0].showGiftButton = false;
+                args[0].isGiftButtonEnabled = false;
+                args[0].hideGiftButton = true;
+                args[0].isGiftButtonHidden = true;
+              }
+            },
+            "before"
+          );
+          patchComponent(
+            mod,
+            (_, res) => {
               try {
-                const inputNode = findInReactTree(res, (n) => n && n.props && n.props.canSendGift !== undefined);
-                if (inputNode && inputNode.props) inputNode.props.canSendGift = false;
                 return stripGiftButtons(res);
               } catch {
                 return res;
               }
-            })
+            },
+            "after"
           );
         }
 
-        const ChatInputActions = findByName("ChatInputActions", false);
-        if (ChatInputActions && ChatInputActions.default) {
-          patches.push(
-            after("default", ChatInputActions, (_, res) => {
-              try {
-                return stripGiftButtons(res);
-              } catch {
-                return res;
-              }
-            })
-          );
+        // 3. Catch native Gift button visibility helpers if exposed
+        const giftHelpers = findAll(
+          (m) => m && (typeof m.canSendGift === "function" || typeof m.shouldShowGiftButton === "function")
+        );
+        for (const helper of giftHelpers) {
+          if (typeof helper.canSendGift === "function") {
+            patches.push(instead("canSendGift", helper, () => false));
+          }
+          if (typeof helper.shouldShowGiftButton === "function") {
+            patches.push(instead("shouldShowGiftButton", helper, () => false));
+          }
         }
 
+        // 4. Hide Quests, Nitro Upsells, and Shop/Ad Banners
         const adModuleNames = [
           "QuestBanner",
           "QuestsBanner",
@@ -68,12 +117,8 @@
           "ShopUpsell",
           "CollectiblesUpsell",
         ];
-
         for (const name of adModuleNames) {
-          const mod = findByName(name, false);
-          if (mod && mod.default) {
-            patches.push(instead("default", mod, () => null));
-          }
+          patchComponent(findByName(name, false), () => null, "instead");
         }
 
         const UpsellActions = findByProps("openPremiumUpsellModal", "showUpsellModal");
