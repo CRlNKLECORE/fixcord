@@ -4,77 +4,75 @@
   var patches = [];
   var giftAssetIds = new Set();
   var giftComponents = new Set();
-  var seenGiftProps = [];
-  var recentPresses = [];
 
-  function toast(msg) {
-    try {
-      if (vendetta && vendetta.ui && vendetta.ui.toasts && vendetta.ui.toasts.showToast) {
-        vendetta.ui.toasts.showToast(String(msg));
-      }
-    } catch (e) {}
-  }
-
-  function copyDebug(trigger, extra) {
-    try {
-      var payload = JSON.stringify({
-        trigger: trigger,
-        extra: extra,
-        assets: Array.from(giftAssetIds).slice(0, 10),
-        props: seenGiftProps.slice(0, 20),
-        presses: recentPresses.slice(-5)
-      });
-      var cb =
-        (vendetta.metro && vendetta.metro.common && vendetta.metro.common.clipboard) ||
-        (vendetta.metro && vendetta.metro.common && vendetta.metro.common.ReactNative && vendetta.metro.common.ReactNative.Clipboard);
-      if (cb && typeof cb.setString === "function") {
-        cb.setString(payload);
-        toast("Fixcord v7: Copied debug to clipboard");
-      } else {
-        toast("Fixcord v7: " + payload.slice(0, 100));
-      }
-    } catch (e) {}
+  function EmptyNode() {
+    return null;
   }
 
   function isGiftText(val) {
-    if (typeof val !== "string" || val.length < 4) return false;
-    var s = val.toLowerCase();
-    return s.indexOf("gift") !== -1 || s.indexOf("present") !== -1;
+    if (typeof val !== "string" || val.length < 4 || val.length > 40) return false;
+    var s = val.toLowerCase().trim();
+    return (
+      s === "gift" ||
+      s === "send a gift" ||
+      s === "gift nitro" ||
+      s === "open gift" ||
+      s.indexOf("chat_input_gift") !== -1 ||
+      s.indexOf("gift_button") !== -1 ||
+      s.indexOf("giftbutton") !== -1
+    );
   }
 
-  function inspectProps(type, props) {
-    if (!props || typeof props !== "object") return { hide: false, props: props };
+  function isSettingsRow(props) {
+    return !!(
+      props.leading !== undefined ||
+      props.trailing !== undefined ||
+      props.subLabel !== undefined ||
+      props.arrow !== undefined ||
+      props.variant === "danger"
+    );
+  }
+
+  function shouldHideElement(type, props) {
+    if (!props || typeof props !== "object") return false;
+    if (type === EmptyNode) return false;
+    if (isSettingsRow(props)) return false;
 
     if (giftComponents.size > 0) {
-      if (giftComponents.has(type)) return { hide: true, props: props };
-      if (props.icon && (giftComponents.has(props.icon) || (props.icon.type && giftComponents.has(props.icon.type)))) {
-        return { hide: true, props: props };
+      if (giftComponents.has(type)) return true;
+      if (
+        props.icon &&
+        (giftComponents.has(props.icon) ||
+          (typeof props.icon === "object" && props.icon.type && giftComponents.has(props.icon.type)))
+      ) {
+        return true;
       }
     }
 
     if (giftAssetIds.size > 0) {
-      if (typeof props.source === "number" && giftAssetIds.has(props.source)) return { hide: true, props: props };
-      if (typeof props.icon === "number" && giftAssetIds.has(props.icon)) return { hide: true, props: props };
+      if (typeof props.source === "number" && giftAssetIds.has(props.source)) return true;
+      if (typeof props.icon === "number" && giftAssetIds.has(props.icon)) return true;
     }
 
     if (
       isGiftText(props.accessibilityLabel) ||
       isGiftText(props["aria-label"]) ||
-      isGiftText(props.testID) ||
-      isGiftText(props.accessibilityHint)
+      isGiftText(props.testID)
     ) {
-      return { hide: true, props: props };
+      return true;
     }
 
+    return false;
+  }
+
+  function mutateGiftBoolProps(props) {
+    if (!props || typeof props !== "object") return props;
     var cloned = null;
     for (var k in props) {
       if (k.indexOf("Gift") !== -1 || k.indexOf("gift") !== -1) {
-        var lk = k.toLowerCase();
         var val = props[k];
-        if (seenGiftProps.length < 30 && seenGiftProps.indexOf(k) === -1) {
-          seenGiftProps.push(k + ":" + typeof val);
-        }
         if (typeof val === "boolean") {
+          var lk = k.toLowerCase();
           var target = lk.indexOf("hide") !== -1 || lk.indexOf("disable") !== -1;
           if (val !== target) {
             if (!cloned) cloned = Object.assign({}, props);
@@ -83,33 +81,7 @@
         }
       }
     }
-
-    if (typeof props.onPress === "function" && !props.onPress.__fixcord) {
-      var orig = props.onPress;
-      var wrapped = function () {
-        try {
-          var tName =
-            typeof type === "string"
-              ? type
-              : (type && (type.displayName || type.name || (type.type && (type.type.displayName || type.type.name)))) || "anon";
-          recentPresses.push({
-            t: tName,
-            lbl: props.accessibilityLabel || props["aria-label"] || props.label || null,
-            id: props.testID || null,
-            icon: typeof props.icon === "number" ? props.icon : (props.icon && (props.icon.displayName || props.icon.name)) || null,
-            src: typeof props.source === "number" ? props.source : null,
-            keys: Object.keys(props).slice(0, 10)
-          });
-          if (recentPresses.length > 8) recentPresses.shift();
-        } catch (e) {}
-        return orig.apply(this, arguments);
-      };
-      wrapped.__fixcord = true;
-      if (!cloned) cloned = Object.assign({}, props);
-      cloned.onPress = wrapped;
-    }
-
-    return { hide: false, props: cloned || props };
+    return cloned || props;
   }
 
   exports.default = {
@@ -118,9 +90,8 @@
         var metro = vendetta.metro;
         var patcher = vendetta.patcher;
         var React = metro.common.React;
-        var FluxDispatcher = metro.common.FluxDispatcher;
 
-        // 1. Collect all numeric gift asset IDs
+        // 1. Collect numeric gift asset IDs
         try {
           var assetsApi = vendetta.ui && vendetta.ui.assets;
           if (assetsApi) {
@@ -155,8 +126,7 @@
           }
         } catch (e) {}
 
-        // 3. Patch jsx / jsxs runtimes & React.createElement
-        var hookedJsx = 0;
+        // 3. Patch jsx / jsxs — always return a valid React element (EmptyNode), never null
         try {
           var runtimes = metro.findAll(function (m) {
             return m && typeof m.jsx === "function" && typeof m.jsxs === "function";
@@ -165,52 +135,43 @@
             ["jsx", "jsxs"].forEach(function (fn) {
               patches.push(
                 patcher.instead(fn, runtimes[r], function (args, orig) {
-                  var res = inspectProps(args[0], args[1]);
-                  if (res.hide) return null;
-                  if (res.props !== args[1]) args[1] = res.props;
+                  var type = args[0];
+                  var props = args[1];
+                  if (shouldHideElement(type, props)) {
+                    return orig.call(this, EmptyNode, {}, args[2]);
+                  }
+                  var nextProps = mutateGiftBoolProps(props);
+                  if (nextProps !== props) {
+                    args[1] = nextProps;
+                  }
                   return orig.apply(this, args);
                 })
               );
-              hookedJsx++;
             });
           }
         } catch (e) {}
 
+        // 4. Patch React.createElement — always return a valid React element (EmptyNode), never null
         if (React && typeof React.createElement === "function") {
           patches.push(
             patcher.instead("createElement", React, function (args, orig) {
-              var res = inspectProps(args[0], args[1]);
-              if (res.hide) return null;
-              if (res.props !== args[1]) args[1] = res.props;
+              var type = args[0];
+              var props = args[1];
+              if (shouldHideElement(type, props)) {
+                return orig.call(
+                  this,
+                  EmptyNode,
+                  props && props.key !== undefined ? { key: props.key } : null
+                );
+              }
+              var nextProps = mutateGiftBoolProps(props);
+              if (nextProps !== props) {
+                args[1] = nextProps;
+              }
               return orig.apply(this, args);
             })
           );
-          hookedJsx++;
         }
-
-        // 4. Snitch on gift sheet/modal opens if it still appears
-        try {
-          var ActionSheet = metro.findByProps("openLazy", "hideActionSheet");
-          if (ActionSheet && typeof ActionSheet.openLazy === "function") {
-            patches.push(
-              patcher.before("openLazy", ActionSheet, function (args) {
-                var key = String(args[1] || "");
-                if (key.toLowerCase().indexOf("gift") !== -1) copyDebug("openLazy", key);
-              })
-            );
-          }
-        } catch (e) {}
-
-        try {
-          if (FluxDispatcher && typeof FluxDispatcher.dispatch === "function") {
-            patches.push(
-              patcher.before("dispatch", FluxDispatcher, function (args) {
-                var t = String((args[0] && args[0].type) || "");
-                if (t.indexOf("GIFT") !== -1) copyDebug("dispatch", t);
-              })
-            );
-          }
-        } catch (e) {}
 
         // 5. Hide Quests & Nitro Upsells
         try {
@@ -230,11 +191,7 @@
             });
           }
         } catch (e) {}
-
-        toast("Fixcord v7 ON (" + giftAssetIds.size + "a/" + giftComponents.size + "c/" + hookedJsx + "j)");
-      } catch (err) {
-        toast("Fixcord v7 ERR: " + (err && err.message ? err.message : err));
-      }
+      } catch (err) {}
     },
 
     onUnload: function () {
