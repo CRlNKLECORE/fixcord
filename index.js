@@ -1,113 +1,72 @@
 (function () {
-  const { findByName, findByProps, findAll } = vendetta.metro;
-  const { before, after, instead } = vendetta.patcher;
+  const { React } = vendetta.metro.common;
+  const { findByProps, findByName } = vendetta.metro;
+  const { instead } = vendetta.patcher;
+  const { getAssetIDByName } = vendetta.ui.assets;
 
   const patches = [];
 
-  function patchComponent(mod, handler, type = "instead") {
-    if (!mod) return;
-    const patchFn = type === "before" ? before : type === "after" ? after : instead;
+  // Resolve Discord's actual numeric asset IDs for the gift icon
+  const giftAssetNames = [
+    "GiftIcon",
+    "ic_gift",
+    "ic_gift_24px",
+    "ic_gift_20px",
+    "ic_nitro_gift",
+    "NitroGiftIcon",
+  ];
+  const giftAssetIds = new Set(
+    giftAssetNames.map((n) => getAssetIDByName(n)).filter(Boolean)
+  );
 
-    if (typeof mod.default === "function") {
-      patches.push(patchFn("default", mod, handler));
-    } else if (mod.default && typeof mod.default.type === "function") {
-      // React.memo wrapper
-      patches.push(patchFn("type", mod.default, handler));
-    } else if (mod.default && typeof mod.default.render === "function") {
-      // React.forwardRef wrapper
-      patches.push(patchFn("render", mod.default, handler));
-    }
-  }
+  function hasGiftIcon(props) {
+    if (!props) return false;
+    // Check numeric asset ID on Image / Icon / IconButton
+    if (props.source && giftAssetIds.has(props.source)) return true;
+    if (props.icon && giftAssetIds.has(props.icon)) return true;
 
-  function isGiftElement(node) {
-    if (!node || !node.props) return false;
-    const label = String(node.props.accessibilityLabel || node.props.label || "").toLowerCase();
-    const testID = String(node.props.testID || "").toLowerCase();
-    const name = String(node.type?.displayName || node.type?.name || "").toLowerCase();
-    return label.includes("gift") || testID.includes("gift") || name.includes("gift");
-  }
-
-  function stripGiftButtons(tree) {
-    if (!tree) return tree;
-    if (Array.isArray(tree)) {
-      return tree.filter((c) => !isGiftElement(c)).map(stripGiftButtons);
+    // Check accessibility labels / testIDs
+    const label = String(props.accessibilityLabel || props.label || "").toLowerCase();
+    const testID = String(props.testID || "").toLowerCase();
+    if (
+      label === "gift" ||
+      label.includes("send a gift") ||
+      label.includes("gift nitro") ||
+      testID.includes("gift")
+    ) {
+      return true;
     }
-    if (typeof tree === "object" && tree.props) {
-      if (isGiftElement(tree)) return null;
-      if (tree.props.children) {
-        tree.props.children = stripGiftButtons(tree.props.children);
-      }
-    }
-    return tree;
+    return false;
   }
 
   return {
     default: {
       onLoad() {
-        // 1. Directly kill dedicated Gift button components
-        const giftModules = [
-          "GiftButton",
-          "ChatInputGiftButton",
-          "GiftActionButton",
-          "NitroGiftButton",
-          "ChatInputGift",
-        ];
-        for (const name of giftModules) {
-          patchComponent(findByName(name, false), () => null, "instead");
-        }
-
-        // 2. Force gift props off on ChatInput / native chat bar wrappers
-        const chatInputNames = [
-          "ChatInput",
-          "ChatInputNew",
-          "ChatInputBar",
-          "ChatInputWrapper",
-          "ChatInputActions",
-          "DCDChatInput",
-        ];
-        for (const name of chatInputNames) {
-          const mod = findByName(name, false);
-          patchComponent(
-            mod,
-            (args) => {
-              if (args[0] && typeof args[0] === "object") {
-                args[0].canSendGift = false;
-                args[0].showGiftButton = false;
-                args[0].isGiftButtonEnabled = false;
-                args[0].hideGiftButton = true;
-                args[0].isGiftButtonHidden = true;
+        // 1. Intercept React.createElement to drop gift buttons by asset ID or label
+        if (React && React.createElement) {
+          patches.push(
+            instead("createElement", React, (args, orig) => {
+              const [, props] = args;
+              if (props && hasGiftIcon(props)) {
+                return null;
               }
-            },
-            "before"
-          );
-          patchComponent(
-            mod,
-            (_, res) => {
-              try {
-                return stripGiftButtons(res);
-              } catch {
-                return res;
-              }
-            },
-            "after"
+              return orig.apply(this, args);
+            })
           );
         }
 
-        // 3. Catch native Gift button visibility helpers if exposed
-        const giftHelpers = findAll(
-          (m) => m && (typeof m.canSendGift === "function" || typeof m.shouldShowGiftButton === "function")
-        );
-        for (const helper of giftHelpers) {
-          if (typeof helper.canSendGift === "function") {
-            patches.push(instead("canSendGift", helper, () => false));
+        // 2. Block Nitro / Quest / Shop upsell modals & banners
+        const UpsellActions = findByProps("openPremiumUpsellModal", "showUpsellModal");
+        if (UpsellActions) {
+          if (UpsellActions.openPremiumUpsellModal) {
+            patches.push(instead("openPremiumUpsellModal", UpsellActions, () => {}));
           }
-          if (typeof helper.shouldShowGiftButton === "function") {
-            patches.push(instead("shouldShowGiftButton", helper, () => false));
+          if (UpsellActions.showUpsellModal) {
+            patches.push(instead("showUpsellModal", UpsellActions, () => {}));
           }
         }
 
-        // 4. Hide Quests, Nitro Upsells, and Shop/Ad Banners
-        const adModuleNames = [
+        const adModules = [
           "QuestBanner",
           "QuestsBanner",
           "QuestPrompt",
@@ -117,17 +76,10 @@
           "ShopUpsell",
           "CollectiblesUpsell",
         ];
-        for (const name of adModuleNames) {
-          patchComponent(findByName(name, false), () => null, "instead");
-        }
-
-        const UpsellActions = findByProps("openPremiumUpsellModal", "showUpsellModal");
-        if (UpsellActions) {
-          if (UpsellActions.openPremiumUpsellModal) {
-            patches.push(instead("openPremiumUpsellModal", UpsellActions, () => {}));
-          }
-          if (UpsellActions.showUpsellModal) {
-            patches.push(instead("showUpsellModal", UpsellActions, () => {}));
+        for (const name of adModules) {
+          const mod = findByName(name, false);
+          if (mod && typeof mod.default === "function") {
+            patches.push(instead("default", mod, () => null));
           }
         }
       },
