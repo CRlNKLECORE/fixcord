@@ -4,9 +4,28 @@
   var patches = [];
   var giftAssetIds = new Set();
   var giftComponents = new Set();
+  var HIDDEN_STYLE = {
+    display: "none",
+    width: 0,
+    height: 0,
+    minWidth: 0,
+    minHeight: 0,
+    margin: 0,
+    marginHorizontal: 0,
+    marginVertical: 0,
+    padding: 0,
+    paddingHorizontal: 0,
+    paddingVertical: 0,
+    opacity: 0,
+    overflow: "hidden"
+  };
 
-  function EmptyNode() {
-    return null;
+  function toast(msg) {
+    try {
+      if (vendetta && vendetta.ui && vendetta.ui.toasts && vendetta.ui.toasts.showToast) {
+        vendetta.ui.toasts.showToast(String(msg));
+      }
+    } catch (e) {}
   }
 
   function isGiftText(val) {
@@ -28,14 +47,12 @@
       props.leading !== undefined ||
       props.trailing !== undefined ||
       props.subLabel !== undefined ||
-      props.arrow !== undefined ||
-      props.variant === "danger"
+      props.arrow !== undefined
     );
   }
 
-  function shouldHideElement(type, props) {
+  function shouldHideStyle(type, props) {
     if (!props || typeof props !== "object") return false;
-    if (type === EmptyNode) return false;
     if (isSettingsRow(props)) return false;
 
     if (giftComponents.size > 0) {
@@ -65,144 +82,37 @@
     return false;
   }
 
-  function mutateGiftBoolProps(props) {
-    if (!props || typeof props !== "object") return props;
-    var cloned = null;
-    for (var k in props) {
-      if (k.indexOf("Gift") !== -1 || k.indexOf("gift") !== -1) {
-        var val = props[k];
-        if (typeof val === "boolean") {
-          var lk = k.toLowerCase();
-          var target = lk.indexOf("hide") !== -1 || lk.indexOf("disable") !== -1;
-          if (val !== target) {
-            if (!cloned) cloned = Object.assign({}, props);
-            cloned[k] = target;
+  function processProps(type, props) {
+    try {
+      if (!props || typeof props !== "object") return props;
+      var cloned = null;
+
+      // 1. Flip boolean Gift props on ChatInput / action bars
+      for (var k in props) {
+        if (k.indexOf("Gift") !== -1 || k.indexOf("gift") !== -1) {
+          var val = props[k];
+          if (typeof val === "boolean") {
+            var lk = k.toLowerCase();
+            var target = lk.indexOf("hide") !== -1 || lk.indexOf("disable") !== -1;
+            if (val !== target) {
+              if (!cloned) cloned = Object.assign({}, props);
+              cloned[k] = target;
+            }
           }
         }
       }
-    }
-    return cloned || props;
-  }
 
-  exports.default = {
-    onLoad: function () {
-      try {
-        var metro = vendetta.metro;
-        var patcher = vendetta.patcher;
-        var React = metro.common.React;
-
-        // 1. Collect numeric gift asset IDs
-        try {
-          var assetsApi = vendetta.ui && vendetta.ui.assets;
-          if (assetsApi) {
-            var all = typeof assetsApi.all === "function" ? assetsApi.all() : assetsApi.all;
-            if (all) {
-              var list = all instanceof Map ? Array.from(all.values()) : Object.values(all);
-              for (var i = 0; i < list.length; i++) {
-                var a = list[i];
-                if (a && typeof a.name === "string" && a.name.toLowerCase().indexOf("gift") !== -1) {
-                  giftAssetIds.add(a.id);
-                }
-              }
-            }
-          }
-        } catch (e) {}
-
-        // 2. Collect Visual Refresh GiftIcon components
-        try {
-          var iconMods = metro.findAll(function (m) {
-            return m && typeof m === "object" && (m.GiftIcon || m.NitroGiftIcon);
-          });
-          for (var j = 0; j < iconMods.length; j++) {
-            var mod = iconMods[j];
-            var keys = Object.keys(mod);
-            for (var k = 0; k < keys.length; k++) {
-              var key = keys[k];
-              var lk = key.toLowerCase();
-              if (lk.indexOf("gift") !== -1 && lk.indexOf("icon") !== -1 && mod[key]) {
-                giftComponents.add(mod[key]);
-              }
-            }
-          }
-        } catch (e) {}
-
-        // 3. Patch jsx / jsxs — always return a valid React element (EmptyNode), never null
-        try {
-          var runtimes = metro.findAll(function (m) {
-            return m && typeof m.jsx === "function" && typeof m.jsxs === "function";
-          });
-          for (var r = 0; r < runtimes.length; r++) {
-            ["jsx", "jsxs"].forEach(function (fn) {
-              patches.push(
-                patcher.instead(fn, runtimes[r], function (args, orig) {
-                  var type = args[0];
-                  var props = args[1];
-                  if (shouldHideElement(type, props)) {
-                    return orig.call(this, EmptyNode, {}, args[2]);
-                  }
-                  var nextProps = mutateGiftBoolProps(props);
-                  if (nextProps !== props) {
-                    args[1] = nextProps;
-                  }
-                  return orig.apply(this, args);
-                })
-              );
-            });
-          }
-        } catch (e) {}
-
-        // 4. Patch React.createElement — always return a valid React element (EmptyNode), never null
-        if (React && typeof React.createElement === "function") {
-          patches.push(
-            patcher.instead("createElement", React, function (args, orig) {
-              var type = args[0];
-              var props = args[1];
-              if (shouldHideElement(type, props)) {
-                return orig.call(
-                  this,
-                  EmptyNode,
-                  props && props.key !== undefined ? { key: props.key } : null
-                );
-              }
-              var nextProps = mutateGiftBoolProps(props);
-              if (nextProps !== props) {
-                args[1] = nextProps;
-              }
-              return orig.apply(this, args);
-            })
-          );
+      // 2. Collapse matched gift buttons/icons via style (keeps original element & .type intact)
+      if (shouldHideStyle(type, props)) {
+        if (!cloned) cloned = Object.assign({}, props);
+        if (Array.isArray(props.style)) {
+          cloned.style = props.style.concat([HIDDEN_STYLE]);
+        } else if (props.style) {
+          cloned.style = [props.style, HIDDEN_STYLE];
+        } else {
+          cloned.style = HIDDEN_STYLE;
         }
-
-        // 5. Hide Quests & Nitro Upsells
-        try {
-          var QuestsStore = metro.findByStoreName && metro.findByStoreName("QuestsStore");
-          if (QuestsStore && typeof QuestsStore.getQuest === "function") {
-            patches.push(patcher.instead("getQuest", QuestsStore, function () { return undefined; }));
-          }
-        } catch (e) {}
-
-        try {
-          var UpsellActions = metro.findByProps("openPremiumUpsellModal", "showUpsellModal");
-          if (UpsellActions) {
-            ["openPremiumUpsellModal", "showUpsellModal", "openUpsellModal"].forEach(function (fn) {
-              if (typeof UpsellActions[fn] === "function") {
-                patches.push(patcher.instead(fn, UpsellActions, function () {}));
-              }
-            });
-          }
-        } catch (e) {}
-      } catch (err) {}
-    },
-
-    onUnload: function () {
-      for (var i = 0; i < patches.length; i++) {
-        try {
-          patches[i]();
-        } catch (e) {}
-      }
-      patches.length = 0;
-    }
-  };
-
-  return exports;
-})({})
+        if (typeof props.onPress === "function") {
+          cloned.onPress = function () {};
+        }
+        cloned.pointerEvents = "none";
