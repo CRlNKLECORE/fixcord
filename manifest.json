@@ -1,0 +1,14 @@
+{
+  "name": "CleanChatNoAds",
+  "description": "Removes the gift button from the chat bar and hides Discord ads, Quests, and Nitro upsells.",
+  "authors": [
+    {
+      "name": "CRlNKLECORE",
+      "id": "0"
+    }
+  ],
+  "main": "src/index.ts",
+  "vendetta": {
+    "icon": "ic_block"
+  }
+}
