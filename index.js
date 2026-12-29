@@ -2,32 +2,33 @@
   const { React } = vendetta.metro.common;
   const { findByProps, findByName } = vendetta.metro;
   const { instead } = vendetta.patcher;
-  const { getAssetIDByName } = vendetta.ui.assets;
 
   const patches = [];
+  const giftAssetIds = new Set();
 
-  // Resolve Discord's actual numeric asset IDs for the gift icon
-  const giftAssetNames = [
-    "GiftIcon",
-    "ic_gift",
-    "ic_gift_24px",
-    "ic_gift_20px",
-    "ic_nitro_gift",
-    "NitroGiftIcon",
-  ];
-  const giftAssetIds = new Set(
-    giftAssetNames.map((n) => getAssetIDByName(n)).filter(Boolean)
-  );
+  // Dynamically collect EVERY numeric asset ID with "gift" in its name
+  try {
+    const allAssets = vendetta.ui?.assets?.all;
+    if (allAssets) {
+      for (const asset of Object.values(allAssets)) {
+        if (asset && typeof asset.name === "string" && asset.name.toLowerCase().includes("gift")) {
+          giftAssetIds.add(asset.id);
+        }
+      }
+    }
+  } catch {}
 
-  function hasGiftIcon(props) {
-    if (!props) return false;
-    // Check numeric asset ID on Image / Icon / IconButton
-    if (props.source && giftAssetIds.has(props.source)) return true;
-    if (props.icon && giftAssetIds.has(props.icon)) return true;
+  function isGiftNode(props) {
+    if (!props || typeof props !== "object") return false;
 
-    // Check accessibility labels / testIDs
+    // 1. Match numeric asset IDs on Icon / Image / IconButton
+    if (typeof props.source === "number" && giftAssetIds.has(props.source)) return true;
+    if (typeof props.icon === "number" && giftAssetIds.has(props.icon)) return true;
+
+    // 2. Match accessibility labels / testIDs on the button wrapper itself
     const label = String(props.accessibilityLabel || props.label || "").toLowerCase();
     const testID = String(props.testID || "").toLowerCase();
+
     if (
       label === "gift" ||
       label.includes("send a gift") ||
@@ -36,26 +37,45 @@
     ) {
       return true;
     }
+
     return false;
   }
 
   return {
     default: {
       onLoad() {
-        // 1. Intercept React.createElement to drop gift buttons by asset ID or label
-        if (React && React.createElement) {
+        // Patch React's automatic JSX runtime (what modern Discord mobile actually uses)
+        const jsxRuntime = findByProps("jsx", "jsxs");
+        if (jsxRuntime) {
+          if (typeof jsxRuntime.jsx === "function") {
+            patches.push(
+              instead("jsx", jsxRuntime, (args, orig) => {
+                if (isGiftNode(args[1])) return null;
+                return orig.apply(this, args);
+              })
+            );
+          }
+          if (typeof jsxRuntime.jsxs === "function") {
+            patches.push(
+              instead("jsxs", jsxRuntime, (args, orig) => {
+                if (isGiftNode(args[1])) return null;
+                return orig.apply(this, args);
+              })
+            );
+          }
+        }
+
+        // Fallback for any legacy components still using React.createElement
+        if (React && typeof React.createElement === "function") {
           patches.push(
             instead("createElement", React, (args, orig) => {
-              const [, props] = args;
-              if (props && hasGiftIcon(props)) {
-                return null;
-              }
+              if (isGiftNode(args[1])) return null;
               return orig.apply(this, args);
             })
           );
         }
 
-        // 2. Block Nitro / Quest / Shop upsell modals & banners
+        // Block Nitro / Quest / Shop upsell modals & banners
         const UpsellActions = findByProps("openPremiumUpsellModal", "showUpsellModal");
         if (UpsellActions) {
           if (UpsellActions.openPremiumUpsellModal) {
